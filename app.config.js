@@ -17,6 +17,7 @@ export default {
     // Info platform
     ios: {
       supportsTablet: true,
+      bundleIdentifier: "com.listify.app",
     },
     android: {
       adaptiveIcon: {

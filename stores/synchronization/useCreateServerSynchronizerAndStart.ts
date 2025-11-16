@@ -3,45 +3,34 @@ import { createWsSynchronizer } from "tinybase/synchronizers/synchronizer-ws-cli
 import * as UiReact from "tinybase/ui-react/with-schemas";
 import { MergeableStore, OptionalSchemas } from "tinybase/with-schemas";
 
-// 🔹 Ambil URL sinkronisasi dari .env
-const SYNC_SERVER_URL = process.env.EXPO_PUBLIC_SYNC_SERVER_URL;
-
-if (!SYNC_SERVER_URL) {
-  throw new Error(
-    "Please set EXPO_PUBLIC_SYNC_SERVER_URL in .env to the URL of the sync server"
-  );
-}
+const SYNC_SERVER_URL = "wss://server.fatiknurimamah17.workers.dev/main";
 
 export const useCreateServerSynchronizerAndStart = <
   Schemas extends OptionalSchemas
 >(
   storeId: string,
   store: MergeableStore<Schemas>
-) =>
-  (UiReact as UiReact.WithSchemas<Schemas>).useCreateSynchronizer(
+) => {
+  const uiReact = UiReact as UiReact.WithSchemas<Schemas>;
+
+  return uiReact.useCreateSynchronizer(
     store,
     async (store: MergeableStore<Schemas>) => {
-      // ✅ Pastikan URL punya slash di antara base dan storeId
-      const url = `${SYNC_SERVER_URL.replace(/\/$/, "")}/${storeId}`;
+      const url = `${SYNC_SERVER_URL}/${storeId}`;
 
-      console.log("🔗 Connecting to:", url);
+      console.log("🔗 Connecting to TinyBase WS:", url);
 
-      // 🔹 Buat WebSocket dengan auto reconnect
-      const synchronizer = await createWsSynchronizer(
-        store,
-        new ReconnectingWebSocket(url, [], {
-          maxReconnectionDelay: 1000,
-          connectionTimeout: 1000,
-        })
-      );
+      const ws = new ReconnectingWebSocket(url, [], {
+        maxReconnectionDelay: 1000,
+        connectionTimeout: 1000,
+      });
 
-      // 🔹 Jalankan sinkronisasi pertama kali
+      const synchronizer = await createWsSynchronizer(store, ws);
+
       await synchronizer.startSync();
-      console.log("✅ Synchronizer started");
 
-      // 🔹 Kalau WS reconnect, sync ulang data
-      synchronizer.getWebSocket().addEventListener("open", () => {
-        console.log("🔁 WebSocket reconnected, syncing again...");
+      ws.addEventListener("open", () => {
+        console.log("✅ WS connected, syncing...");
         synchronizer.load().then(() => synchronizer.save());
       });
 
@@ -49,3 +38,4 @@ export const useCreateServerSynchronizerAndStart = <
     },
     [storeId]
   );
+};

@@ -1,6 +1,6 @@
-import { useCallback } from "react";
+import { useCallback, useEffect } from "react";
 import { randomUUID } from "expo-crypto";
-import { debounce } from 'lodash'
+import { debounce } from "lodash";
 import { useRemoteRowId } from "tinybase/ui-react";
 import * as UiReact from "tinybase/ui-react/with-schemas";
 import {
@@ -24,6 +24,7 @@ const VALUES_SCHEMA = {
   createdAt: { type: "string" },
   updatedAt: { type: "string" },
 } as const;
+
 const TABLES_SCHEMA = {
   products: {
     id: { type: "string" },
@@ -33,7 +34,7 @@ const TABLES_SCHEMA = {
     isPurchased: { type: "boolean", default: false },
     category: { type: "string", default: "" },
     notes: { type: "string" },
-    createdBy: { type: "string" }, // userId
+    createdBy: { type: "string" },
     createdAt: { type: "string" },
     updatedAt: { type: "string" },
   },
@@ -65,7 +66,6 @@ const {
 
 const useStoreId = (listId: string) => STORE_ID_PREFIX + listId;
 
-// Returns a callback that adds a new product to the shopping list.
 export const useAddShoppingListProductCallback = (listId: string) => {
   const store = useStore(useStoreId(listId));
   const [userId] = useUserIdAndNickname();
@@ -88,14 +88,11 @@ export const useAddShoppingListProductCallback = (listId: string) => {
   );
 };
 
-// Returns a callback that deletes a product from the shopping list.
 export const useDelShoppingListProductCallback = (
   listId: string,
   productId: string
 ) => useDelRowCallback("products", productId, useStoreId(listId));
 
-// Returns a pair of 1) a property of the shopping list, 2) a callback that
-// updates it, similar to the React useState pattern.
 export const useShoppingListValue = <ValueId extends ShoppingListValueId>(
   listId: string,
   valueId: ValueId
@@ -112,7 +109,6 @@ export const useShoppingListValue = <ValueId extends ShoppingListValueId>(
   ),
 ];
 
-// Returns the product IDs of the shopping list, sorted by the specified cell.
 export const useShoppingListProductIds = (
   listId: string,
   cellId: ShoppingListProductCellId = "createdAt",
@@ -129,12 +125,9 @@ export const useShoppingListProductIds = (
     useStoreId(listId)
   );
 
-// Returns the number of products in the shopping list.
 export const useShoppingListProductCount = (listId: string) =>
   useRowCount("products", useStoreId(listId));
 
-// Returns a pair of 1) a property of a product in the shopping list, 2) a
-// callback that updates it, similar to the React useState pattern.
 export const useShoppingListProductCell = <
   CellId extends ShoppingListProductCellId
 >(
@@ -156,7 +149,6 @@ export const useShoppingListProductCell = <
   ),
 ];
 
-// Returns the nickname of the person who created the product.
 export const useShoppingListProductCreatedByNickname = (
   listId: string,
   productId: string
@@ -169,13 +161,11 @@ export const useShoppingListProductCreatedByNickname = (
   return useCell("collaborators", userId, "nickname", useStoreId(listId));
 };
 
-// Returns the nicknames of people involved in this shopping list.
 export const useShoppingListUserNicknames = (listId: string) =>
   Object.entries(useTable("collaborators", useStoreId(listId))).map(
     ([, { nickname }]) => nickname
   );
 
-// Create, persist, and sync a store containing the shopping list and products.
 export default function ShoppingListStore({
   listId,
   useValuesCopy,
@@ -191,55 +181,66 @@ export default function ShoppingListStore({
     createMergeableStore().setSchema(TABLES_SCHEMA, VALUES_SCHEMA)
   );
 
-  // Debounce the setValuesCopy callback to prevent excessive re-renders.
+  // Provide the store early so other hooks can reference it safely
+  useProvideStore(storeId, store);
+
+  // Debounce the setValuesCopy callback to prevent excessive writes.
   const debouncedSetValuesCopy = useCallback(
-    debounce((values) => {
-      setValuesCopy(values)
+    debounce((values: string) => {
+      setValuesCopy(values);
     }, 300),
-    [setValuesCopy],
-  )
+    [setValuesCopy]
+  );
+
+  // ensure debounce is cancelled on unmount to avoid memory-leaks / setState after unmount
+  useEffect(() => {
+    return () => {
+      debouncedSetValuesCopy.cancel && debouncedSetValuesCopy.cancel();
+    };
+  }, [debouncedSetValuesCopy]);
 
   // Add listener to values for updating the parent 'lists store' copy.
   useValuesListener(
     () => {
-      // BUG FIX: The previous implementation update only the store values
-      // which would clear all existing table data when only values were updated.
-      // Now we properly parse both tables and values from initialValues
-      // to maintain table data integrity across updates.
       const storeData = {
         tables: {
-          products: store.getTable('products'),
-          collaborators: store.getTable('collaborators'),
+          products: store.getTable("products"),
+          collaborators: store.getTable("collaborators"),
         },
         values: {
           ...store.getValues(),
           listId,
         },
-      }
-      debouncedSetValuesCopy(JSON.stringify(storeData))
+      };
+      debouncedSetValuesCopy(JSON.stringify(storeData));
     },
     [debouncedSetValuesCopy],
     false,
-    store,
-  )
+    store
+  );
 
   // Persist store (with initial content if it hasn't been saved before), then
   // ensure the current user is added as a collaborator.
-  useCreateClientPersisterAndStart(storeId, store, valuesCopy, () =>
-    store.setRow("collaborators", userId, { nickname })
+  useCreateClientPersisterAndStart(
+    storeId,
+    store,
+    valuesCopy,
+    () => store.setRow("collaborators", userId, { nickname })
   );
-  useCreateServerSynchronizerAndStart(storeId, store);
-  useProvideStore(storeId, store);
 
-  // Create relationship between products (createdBy) and collaborators tables.
-  const relationships = useCreateRelationships(store, (store) =>
-    createRelationships(store).setRelationshipDefinition(
+  // Start server synchronizer
+  useCreateServerSynchronizerAndStart(storeId, store);
+
+  // Create relationship between products(createdBy) and collaborators tables.
+  const relationships = useCreateRelationships(store, (s) =>
+    createRelationships(s).setRelationshipDefinition(
       "createdByNickname",
       "products",
       "collaborators",
       "createdBy"
     )
   );
+
   useProvideRelationships(storeId, relationships);
 
   return null;

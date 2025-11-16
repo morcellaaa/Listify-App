@@ -1,4 +1,5 @@
-import React, { useCallback } from "react";
+// stores/ShoppingListsStore.tsx
+import React, { useCallback, useMemo } from "react";
 import { randomUUID } from "expo-crypto";
 import * as UiReact from "tinybase/ui-react/with-schemas";
 import { createMergeableStore, NoValuesSchema } from "tinybase/with-schemas";
@@ -7,6 +8,7 @@ import { useUser } from "@clerk/clerk-expo";
 import ShoppingListStore from "./ShoppingListStore";
 import { useCreateServerSynchronizerAndStart } from "./synchronization/useCreateServerSynchronizerAndStart";
 
+// ---------- SCHEMA ----------
 const STORE_ID_PREFIX = "shoppingListsStore-";
 
 const TABLES_SCHEMA = {
@@ -16,26 +18,32 @@ const TABLES_SCHEMA = {
   },
 } as const;
 
+// Extract TinyBase hooks
 const {
   useCell,
-  useCreateMergeableStore,
   useDelRowCallback,
   useProvideStore,
   useRowIds,
   useSetCellCallback,
-  useSortedRowIds,
   useStore,
   useTable,
 } = UiReact as UiReact.WithSchemas<[typeof TABLES_SCHEMA, NoValuesSchema]>;
 
-const useStoreId = () => STORE_ID_PREFIX + useUser().user.id;
+// ---------- STORE ID (stable) ----------
+const useStoreId = () => {
+  const { user } = useUser();
+  return STORE_ID_PREFIX + (user?.id ?? "guest");
+};
 
-// Returns a callback that adds a new shopping list to the store.
+// ---------- MAIN HOOKS ----------
 export const useAddShoppingListCallback = () => {
-  const store = useStore(useStoreId());
+  const storeId = useStoreId();
+  const store = useStore(storeId);
+
   return useCallback(
     (name: string, description: string, emoji: string, color: string) => {
       const id = randomUUID();
+
       store.setRow("lists", id, {
         id,
         valuesCopy: JSON.stringify({
@@ -48,15 +56,17 @@ export const useAddShoppingListCallback = () => {
           updatedAt: new Date().toISOString(),
         }),
       });
+
       return id;
     },
     [store]
   );
 };
 
-// Returns a callback that adds an existing shopping list to the store.
 export const useJoinShoppingListCallback = () => {
-  const store = useStore(useStoreId());
+  const storeId = useStoreId();
+  const store = useStore(storeId);
+
   return useCallback(
     (listId: string) => {
       store.setRow("lists", listId, {
@@ -68,55 +78,68 @@ export const useJoinShoppingListCallback = () => {
   );
 };
 
-export const useValuesCopy = (
-  id: string
-): [string, (valuesCopy: string) => void] => [
-  useCell("lists", id, "valuesCopy", useStoreId()),
-  useSetCellCallback(
-    "lists",
-    id,
-    "valuesCopy",
-    (valuesCopy: string) => valuesCopy,
-    [],
-    useStoreId()
-  ),
-];
+// ---------- VALUES COPY ----------
+export const useValuesCopy = (id: string) => {
+  const storeId = useStoreId();
 
-// Returns a callback that deletes a shopping list from the store.
+  return [
+    useCell("lists", id, "valuesCopy", storeId),
+    useSetCellCallback(
+      "lists",
+      id,
+      "valuesCopy",
+      (valuesCopy: string) => valuesCopy,
+      [],
+      storeId
+    ),
+  ];
+};
+
 export const useDelShoppingListCallback = (id: string) =>
   useDelRowCallback("lists", id, useStoreId());
 
-// Returns the IDs of all shopping lists in the store.
 export const useShoppingListIds = () => useRowIds("lists", useStoreId());
 
-// Returns the (copy of) values of up to 10 shopping lists in the store.
-export const useShoppingListsValues = () =>
-  Object.values(useTable("lists", useStoreId()))
-    .slice(0, 10)
-    .map(({ valuesCopy }) => {
-      try {
-        return JSON.parse(valuesCopy);
-      } catch {
-        return {};
-      }
-    });
+export const useShoppingListsValues = () => {
+  const storeId = useStoreId();
+  return Object.values(useTable("lists", storeId)).map(({ valuesCopy }) => {
+    try {
+      return JSON.parse(valuesCopy);
+    } catch {
+      return {};
+    }
+  });
+};
 
-// Create, persist, and sync a store containing the IDs of the shopping lists.
+// ---------- MAIN PROVIDER ----------
 export default function ShoppingListsStore() {
   const storeId = useStoreId();
-  const store = useCreateMergeableStore(() =>
-    createMergeableStore().setTablesSchema(TABLES_SCHEMA)
-  );
+
+  // Store must be stable per user
+  const store = useMemo(() => {
+    const s = createMergeableStore();
+    s.setTablesSchema(TABLES_SCHEMA);
+    return s;
+  }, [storeId]);
+
+  // Start persistence + sync
   useCreateClientPersisterAndStart(storeId, store);
   useCreateServerSynchronizerAndStart(storeId, store);
+
+  // Provide the store
   useProvideStore(storeId, store);
 
-  // In turn 'render' (i.e. create) all of the shopping lists themselves.
-  return Object.entries(useTable("lists", storeId)).map(([listId]) => (
-    <ShoppingListStore
-      listId={listId}
-      key={listId}
-      useValuesCopy={useValuesCopy}
-    />
-  ));
+  const lists = useTable("lists", storeId);
+
+  return (
+    <>
+      {Object.entries(lists).map(([listId]) => (
+        <ShoppingListStore
+          key={listId}
+          listId={listId}
+          useValuesCopy={useValuesCopy}
+        />
+      ))}
+    </>
+  );
 }
